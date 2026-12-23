@@ -24,6 +24,7 @@ STEPS = [
     [PY, "-X", "utf8", "model_new/42_主要因子与LLM解读.py"],
     [PY, "-X", "utf8", "model_new/43_导出PDF.py"],
     [PY, "-X", "utf8", "model_new/44_信号对账.py"],
+    [PY, "-X", "utf8", "model_new/52_预测对账Excel.py"],
     [PY, "-X", "utf8", "model_new/45_演示版HTML.py"],
 ]
 
