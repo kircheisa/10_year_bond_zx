@@ -106,21 +106,33 @@ def main() -> None:
                      if len(s) else None})
     summ = pd.DataFrame(rows)
 
-    with pd.ExcelWriter(XLSX, engine="openpyxl") as w:
-        det.to_excel(w, sheet_name="已到期明细", index=False)
-        (pen if len(pen) else pd.DataFrame([{"状态": "暂无未到期信号"}])
-         ).to_excel(w, sheet_name="未到期", index=False)
-        summ.to_excel(w, sheet_name="分周期汇总", index=False)
-        for ws in w.book.worksheets:
-            for col in ws.columns:
-                width = max(len(str(c.value)) if c.value is not None else 0
-                            for c in col[:50]) + 2
-                ws.column_dimensions[col[0].column_letter].width = min(width, 22)
-    print(f"预测对账Excel: {XLSX}")
+    try:
+        target = XLSX
+        with pd.ExcelWriter(target, engine="openpyxl") as w:
+            _write_sheets(w, det, pen, summ)
+    except PermissionError:
+        target = OUT / "预测对账_更新版.xlsx"
+        with pd.ExcelWriter(target, engine="openpyxl") as w:
+            _write_sheets(w, det, pen, summ)
+        print("[提示] 原Excel被占用(可能正在Excel/WPS中打开)，已写入备用文件名；"
+              "关闭后重跑本脚本即可刷新原文件。")
+    print(f"预测对账Excel: {target}")
     print(f"  已到期 {len(det)} 条 / 未到期 {len(pen)} 条 | "
           f"收益率截至 {last.date()}")
     if len(summ):
         print(summ.to_string(index=False))
+
+
+def _write_sheets(w, det, pen, summ) -> None:
+    det.to_excel(w, sheet_name="已到期明细", index=False)
+    (pen if len(pen) else pd.DataFrame([{"状态": "暂无未到期信号"}])
+     ).to_excel(w, sheet_name="未到期", index=False)
+    summ.to_excel(w, sheet_name="分周期汇总", index=False)
+    for ws in w.book.worksheets:
+        for col in ws.columns:
+            width = max(len(str(c.value)) if c.value is not None else 0
+                        for c in col[:50]) + 2
+            ws.column_dimensions[col[0].column_letter].width = min(width, 22)
 
 
 if __name__ == "__main__":
