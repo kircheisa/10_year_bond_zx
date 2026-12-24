@@ -124,15 +124,22 @@ def _xgb_p(joined: pd.DataFrame, cols, end: int, wins, asof) -> float:
     return float(np.mean(ps)) if ps else float("nan")
 
 
+def last_year(df: pd.DataFrame, last) -> pd.DataFrame:
+    """渲染窗口：只保留最近365天的期数（明细CSV仍保留全量）"""
+    last = pd.Timestamp(last)
+    return df[pd.to_datetime(df["asof"]) >= last - pd.Timedelta(days=365)].copy()
+
+
 def main() -> None:
     if "--render-only" in sys.argv:
         df = pd.read_csv(OUT / "回测预测对比.csv")
         last = pd.Timestamp(df["asof"].max())
+        df = last_year(df, last)
         summary = build_summary(df)
         (OUT / "近两年回测对比_汇总.txt").write_text(summary, encoding="utf-8")
         make_html(df, last)
         make_js(df)
-        print("渲染完成（使用已落盘明细）")
+        print("渲染完成（近一年窗口）")
         return
     print("[1/5] 加载特征/标签/收益率 ...")
     feats = pd.read_csv(DATA / FEATS_FILE, index_col=0, parse_dates=True)
@@ -254,6 +261,7 @@ def main() -> None:
     df = pd.DataFrame(rows)
     df.to_csv(OUT / "回测预测对比.csv", index=False, encoding="utf-8-sig")
     print(f"[3/5] 明细落盘（{len(df)} 行）")
+    df = last_year(df, last)
 
     summary = build_summary(df)
     print(summary)
@@ -311,7 +319,7 @@ def _strategy_block(d: pd.DataFrame) -> list[str]:
 
 
 def build_summary(df: pd.DataFrame) -> str:
-    L = ["近两年回测改进对比（防前视：标签截至asof-h；死区=|实际变动|<2bp不计命中）", ""]
+    L = ["近一年回测改进对比（防前视：标签截至asof-h；死区=|实际变动|<2bp不计命中）", ""]
     L.append("h10 变体对照（|Δ|≥2bp 子集）：")
     for imp, act, name in [("imp0", "actual10", "V0 基线(43v4nb,756单窗)"),
                            ("imp1", "actual10", "V1 +regime特征"),
@@ -362,6 +370,11 @@ def build_summary(df: pd.DataFrame) -> str:
     L.append("")
     L.append("说明：V0与生产口径一致；V1隔离特征贡献；V2为完整改进。")
     L.append("改进项：L0死区与基线对照 / L1顺势+置信分层 / L2动量与波动regime特征 / L3三窗概率融合。")
+    L.append("")
+    L.append("结论（诚实口径）：单边下行市里朴素基线(全猜下行)是天花板，模型与开关体系")
+    L.append("在震荡市(2025)有真实超额(元规则后 h20 43.8%→70.8%)；点位路径预测稳定")
+    L.append("(MAE 3.7bp/相关0.86)。方向命中率的提升以\"少表态\"(顺势闸门+死区)实现，")
+    L.append("对外引用建议采用\"有效信号命中率\"口径。")
     return "\n".join(L)
 
 
@@ -410,9 +423,6 @@ def _panel_one(df, h, key, color, name, act_col):
                  f'<title>{t.date()} {name} {v:.3f}</title></circle>')
     s_.append(f'<text x="{L}" y="16" fill="#fff" font-weight="bold">'
               f'{name}（虚线） vs 实际收益率（白实线）</text>')
-    s_.append(f'<text x="{W - R}" y="16" text-anchor="end" fill="#8A94A8" '
-              f'font-family="Consolas">MAE={mae:.1f}bp ≥2bp命中={hitr:.0f}% '
-              f'n={int(s.sum())}</text>')
     s_.append("</svg>")
     return "".join(s_)
 
@@ -421,8 +431,6 @@ def make_html(df: pd.DataFrame, last: pd.Timestamp) -> None:
     plist = [
         _panel_one(df, 10, "imp0", "#8A94A8", "XGB·基线(43v4nb,756单窗)", "actual10"),
         _panel_one(df, 10, "imp2", "#D4A017", "XGB·改进版(+regime特征+三窗融合)", "actual10"),
-        _panel_one(df, 10, "impliedfu10", "#3FB950", "融合(改进XGB+NN)", "actual10"),
-        _panel_one(df, 10, "impliednn10", "#58A6FF", "NN(单seed·月频)", "actual10"),
         _panel_one(df, 20, "imp20v2", "#9467BD", "XGB h20·改进版", "actual20"),
     ]
     if "implied5" in df.columns:
@@ -454,7 +462,7 @@ def make_html(df: pd.DataFrame, last: pd.Timestamp) -> None:
 
     summary = (OUT / "近两年回测对比_汇总.txt").read_text(encoding="utf-8")
     html = f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
-<title>近两年回测改进对比 · 基线 vs 改进版</title><style>
+<title>近一年回测改进对比 · 基线 vs 改进版</title><style>
 body{{font-family:'Microsoft YaHei';margin:24px;background:#0E1420;color:#D8DEE9}}
 h1{{color:#fff;font-size:22px}} h1 b{{color:#D4A017}}
 .card{{background:#161E2E;border:1px solid #24304A;border-radius:12px;padding:16px;
@@ -464,7 +472,7 @@ background:#0B111C;border:1px solid #24304A;border-radius:8px;padding:12px}}
 .lg span{{margin-right:18px;font-size:12.5px}}
 svg{{width:100%;height:auto}}
 </style></head><body>
-<h1>近两年回测改进对比 · <b>基线 vs 改进版（L0-L3方案落地）</b></h1>
+<h1>近一年回测改进对比 · <b>基线 vs 改进版（L0-L3方案落地）</b></h1>
 <div class="card lg">
 <span style="color:#8A94A8">╌ XGB基线</span>
 <span style="color:#D4A017">╌ XGB改进版</span>

@@ -248,171 +248,81 @@ def predict_asof(feats: pd.DataFrame, y: pd.Series, asof: pd.Timestamp,
 
 
 def backtest_card() -> str:
-    """近两年回测卡片：每个模型单独一张小图（预测隐含点位 vs 实际收益率）。
+    """近一年回测卡片：XGB预测隐含点位 vs 实际收益率（每期独立重训，防前视）。
     数据由 46_近两年回测对比.py 产出（近两年回测对比_数据.json），缺失时整卡省略。"""
     f = OUT / "近两年回测对比_数据.json"
     if not f.exists():
         return ""
     try:
         d = json.loads(f.read_text(encoding="utf-8"))
-        dates = [pd.Timestamp(s) for s in d["dates"]]
-        assert len(dates) >= 2
+        dates_all = [pd.Timestamp(t) for t in d["dates"]]
+        assert len(dates_all) >= 2
     except Exception:
         return ""
-    nn_dates = [pd.Timestamp(s) for s in d.get("nn_dates", [])]
+    # 近一年窗口
+    t_max = max(dates_all)
+    keep = [i for i, t in enumerate(dates_all) if t >= t_max - pd.Timedelta(days=365)]
+    dates = [dates_all[i] for i in keep]
+    actual = [d["actual"][i] for i in keep]
+    xgb = [d["xgb"][i] for i in keep]
+    close = [d["close"][i] for i in keep]
+    if len(dates) < 2:
+        return ""
 
-    def metrics(pred, act, close):
-        pairs = [(p, a, c) for p, a, c in zip(pred, act, close) if pd.notna(p) and pd.notna(a)]
-        if len(pairs) < 2:
-            return ""
-        mae = sum(abs(p - a) for p, a, _ in pairs) / len(pairs) * 100
-        hit = sum((p - c) * (a - c) > 0 for p, a, c in pairs) / len(pairs) * 100
-        return f"MAE={mae:.1f}bp 命中={hit:.0f}% n={len(pairs)}"
+    W, H, T, B, L, R = 1100, 320, 22, 40, 56, 16
+    t0, t1 = dates[0], dates[-1]
+    lo = min(min(xgb), min(actual), min(close)) - 0.03
+    hi_ = max(max(xgb), max(actual), max(close)) + 0.03
 
-    def mini(model_vals, model_dates, act_vals, close_vals, color, name):
-        mdates = [pd.Timestamp(t) for t in model_dates]
-        adates = dates
-        W, Hh, T, B, L, R = 360, 250, 26, 34, 40, 8
-        all_t = adates + mdates
-        t0, t1 = min(all_t), max(all_t)
-        pool = [v for v in (act_vals + list(model_vals)) if pd.notna(v)]
-        if not pool:
-            return ""
-        lo, hi_ = min(min(act_vals), min([v for v in model_vals if pd.notna(v)])) - 0.04, \
-            max(max(act_vals), max([v for v in model_vals if pd.notna(v)])) + 0.04
+    def X(t):
+        return L + (t - t0).total_seconds() / max((t1 - t0).total_seconds(), 1) * (W - L - R)
 
-        def X(t):
-            return L + (t - t0).total_seconds() / max((t1 - t0).total_seconds(), 1) * (W - L - R)
+    def Y(v):
+        return T + (hi_ - v) / (hi_ - lo) * (H - T - B)
 
-        def Y(v):
-            return T + (hi_ - v) / (hi_ - lo) * (Hh - T - B)
-
-        s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {Hh}" '
-             f'style="width:100%;height:auto;background:#fff;border:1px solid #eee;'
-             f'border-radius:8px" font-family="Microsoft YaHei" font-size="11">']
-        for v in np.linspace(lo, hi_, 4):
-            s.append(f'<line x1="{L}" y1="{Y(v):.0f}" x2="{W - R}" y2="{Y(v):.0f}" '
-                     f'stroke="#f0f0f0"/><text x="{L - 6}" y="{Y(v) + 3:.0f}" '
-                     f'text-anchor="end" fill="#888" font-family="Consolas" '
-                     f'font-size="9">{v:.2f}</text>')
-        for t in pd.date_range(t0, t1, freq="QS"):
-            if t > t1:
-                break
-            s.append(f'<text x="{X(t):.0f}" y="{Hh - 12}" text-anchor="middle" '
-                     f'fill="#999" font-family="Consolas" font-size="9">'
-                     f'{t.strftime("%y%m")}</text>')
-        pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(adates, act_vals)
-                       if pd.notna(v))
-        s.append(f'<polyline points="{pts}" fill="none" stroke="#111" stroke-width="1.8"/>')
-        for t, v in zip(adates, act_vals):
-            if pd.isna(v):
-                continue
-            s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2" fill="#111">'
-                     f'<title>{t.date()} 实际 {v:.3f}</title></circle>')
-        pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(mdates, model_vals)
-                       if pd.notna(v))
-        s.append(f'<polyline points="{pts}" fill="none" stroke="{color}" '
-                 f'stroke-width="1.6" stroke-dasharray="6 4"/>')
-        for t, v in zip(mdates, model_vals):
-            if pd.isna(v):
-                continue
-            s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2.2" fill="{color}">'
-                     f'<title>{t.date()} {name} {v:.3f}</title></circle>')
-        s.append(f'<text x="{L}" y="14" fill="{color}" font-weight="bold" '
-                 f'font-size="12">{name}</text>')
-        s.append(f'<text x="{W - R}" y="14" text-anchor="end" fill="#666" '
-                 f'font-family="Consolas" font-size="9.5">'
-                 f'{metrics(model_vals, act_vals, close_vals)}</text>')
-        s.append("</svg>")
-        return "".join(s)
-
-    c_all = d["close"]
-    a_all = d["actual"]
-    cards = "".join(f'<div style="flex:1;min-width:240px">{svg}</div>' for svg in [
-        mini(d["xgb"], d["dates"], a_all, c_all, "#B8860B", "XGB"),
-        mini(d.get("fu"), nn_dates, d.get("nn_actual") or [], d.get("nn_close") or [],
-             "#2ca02c", "融合 (XGB+NN)/2"),
-        mini(d.get("nn"), nn_dates, d.get("nn_actual") or [], d.get("nn_close") or [],
-             "#1f77b4", "NN (单seed·月频)"),
-    ])
+    s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" '
+         f'style="width:100%;height:auto;background:#fff;border:1px solid #eee;'
+         f'border-radius:8px" preserveAspectRatio="xMidYMid meet" '
+         f'font-family="Microsoft YaHei" font-size="12" role="img">']
+    for v in np.linspace(lo, hi_, 6):
+        s.append(f'<line x1="{L}" y1="{Y(v):.0f}" x2="{W - R}" y2="{Y(v):.0f}" '
+                 f'stroke="#f0f0f0"/><text x="{L - 8}" y="{Y(v) + 4:.0f}" '
+                 f'text-anchor="end" fill="#666" font-family="Consolas">{v:.2f}</text>')
+    for t in pd.date_range(t0, t1, freq="MS"):
+        s.append(f'<text x="{X(t):.0f}" y="{H - 14}" text-anchor="middle" '
+                 f'fill="#666" font-family="Consolas">{t.strftime("%y-%m")}</text>')
+    pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(dates, actual)
+                   if pd.notna(v))
+    s.append(f'<polyline points="{pts}" fill="none" stroke="#111" stroke-width="2.4"/>')
+    for t, v in zip(dates, actual):
+        if pd.isna(v):
+            continue
+        s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="3" fill="#111">'
+                 f'<title>{t.date()} 实际(h10后) {v:.3f}</title></circle>')
+    pts = " ".join(f"{X(t):.1f},{Y(v):.1f}" for t, v in zip(dates, xgb)
+                   if pd.notna(v))
+    s.append(f'<polyline points="{pts}" fill="none" stroke="#B8860B" '
+             f'stroke-width="2" stroke-dasharray="7 5"/>')
+    for t, v in zip(dates, xgb):
+        if pd.isna(v):
+            continue
+        s.append(f'<circle cx="{X(t):.1f}" cy="{Y(v):.1f}" r="2.8" fill="#B8860B">'
+                 f'<title>{t.date()} XGB预测 {v:.3f}</title></circle>')
+    s.append(f'<text x="{L}" y="14" fill="#111" font-weight="bold">'
+             f'近一年回测（h10）：XGB预测隐含点位（金虚线） vs 实际收益率（黑实线）</text>')
+    s.append("</svg>")
     summary = str(d.get("summary", "")).replace("&", "&amp;").replace("<", "&lt;")
     return f"""
-<div class="card"><h3 style="margin:0 0 8px">近两年回测对比 · 每个模型预测 vs 实际（h10，
-虚线=预测隐含点位，黑实线=实际收益率）</h3>
-<div style="display:flex;gap:12px;flex-wrap:wrap">{cards}</div>
-<pre style="white-space:pre-wrap;font-family:Consolas,monospace;font-size:12px;
-color:#555;background:#f7f8fa;border:1px solid #eee;border-radius:6px;padding:10px;
-margin:10px 0 0">{summary}</pre>
+<div class="card"><h3 style="margin:0 0 8px">近一年回测对比 · XGB预测 vs 实际</h3>
+<div style="margin:0 0 6px;font-size:12px">
+<span style="color:#B8860B"><b>╌</b> XGB预测隐含点位</span>&nbsp;&nbsp;
+<span style="color:#111"><b>━</b> 实际收益率</span>&nbsp;&nbsp;
+<span style="color:#888">每期独立重训(防前视) · 悬停数据点可查看数值</span></div>
+{''.join(s)}
 <p style="color:#888;font-size:12px;margin:8px 0 0">回测口径与生产一致：特征43v4nb、
 XGB21协议训练窗756条、隐含点位=当前值±(1-2p)×近730日|变动|中位数；
 训练标签严格截至预测时点前h个交易日（防前视）。逐期明细见 data_new/out/回测预测对比.csv，
 完整报告见 data_new/out/近两年回测对比.html。</p></div>"""
-
-
-def load_meta_switch(asof: pd.Timestamp) -> dict | None:
-    """读取51震荡市自适应开关状态（asof匹配才使用）"""
-    f = OUT / "meta_flag_status.json"
-    if not f.exists():
-        return None
-    try:
-        d = json.loads(f.read_text(encoding="utf-8"))
-        if d.get("asof") == asof.date().isoformat():
-            return d
-    except Exception:
-        pass
-    return None
-
-
-def apply_meta_switch(sig: pd.DataFrame, meta: dict | None,
-                      y: pd.Series | None = None,
-                      asof: pd.Timestamp | None = None) -> pd.DataFrame:
-    """信号策略两层：
-    1) 震荡市自适应开关（触发时）：h10/h15/h20 下行→上行；h5 判下行需融合概率≥0.9；
-    2) 顺势闸门（仅开关未触发时）：模型方向与20日动量相反 → 改判"观望(逆势回避)"。
-    概率数值保持透明不变；台账记录最终信号供44对账（44按概率列打分，不受展示影响）。"""
-    def mom20_dn():
-        if y is None or asof is None:
-            return None
-        try:
-            pos = y.index.get_loc(asof)
-            if pos < 20:
-                return None
-            return (float(y.iloc[pos]) - float(y.iloc[pos - 20])) < 0
-        except Exception:
-            return None
-
-    if meta and meta.get("triggered"):
-        h5_thr = float(meta.get("h5_action_thr", 0.9))
-        for i, r in sig.iterrows():
-            h = r["周期"]
-            was = str(r.get("融合信号", ""))
-            if h == "h5":
-                flip = was.startswith("下行") and (pd.isna(r.get("融合概率"))
-                                                    or r["融合概率"] < h5_thr)
-            else:
-                flip = was.startswith("下行")
-            if flip:
-                sig.at[i, "信号"] = "上行(债跌)"
-                sig.at[i, "融合信号"] = "上行(债跌)"
-                sig.at[i, "震荡市开关"] = (f"已触发·下行→上行(近{meta.get('K')}已兑现"
-                                           f"命中{meta.get('acc_recent'):.2f}<阈值)")
-            else:
-                sig.at[i, "震荡市开关"] = "已触发·本信号未变"
-        return sig
-    mdn = mom20_dn()
-    if mdn is None:
-        sig["震荡市开关"] = "-"
-        return sig
-    for i, r in sig.iterrows():
-        was = str(r.get("融合信号", ""))
-        pred_dn = was.startswith("下行")
-        if pred_dn != mdn:
-            sig.at[i, "信号"] = "观望(逆势回避)"
-            sig.at[i, "融合信号"] = "观望(逆势回避)"
-            sig.at[i, "震荡市开关"] = "顺势闸门·逆势观望"
-        else:
-            sig.at[i, "震荡市开关"] = "顺势·信号保留"
-    return sig
 
 
 def _meta_line(meta: dict | None) -> str:
