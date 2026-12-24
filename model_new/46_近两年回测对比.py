@@ -499,6 +499,8 @@ def make_js(df: pd.DataFrame) -> None:
         "close": [round(v, 3) for v in d["close"]],
         "actual": [round(v, 3) for v in d["actual10"]],
         "xgb": [round(v, 3) for v in d["imp0"]],
+        "xgb20": [round(v, 3) if pd.notna(v) else None for v in d["imp20v0"]],
+        "actual20": [round(v, 3) if pd.notna(v) else None for v in d["actual20"]],
         "xgb2": [round(v, 3) for v in d["imp2"]],
         "nn_dates": dn["asof"].tolist(),
         "nn": [round(v, 3) for v in dn["impliednn10"]],
