@@ -86,6 +86,16 @@ def main() -> None:
                                       == (move_bp < 0) else "✗"))
             else:
                 row[f"{leg}误差bp"] = row[f"{leg}方向"] = row[f"{leg}命中"] = None
+        _lp = r.get('LLM修正概率')
+        try:
+            _lp = float(_lp)
+            if not np.isfinite(_lp):
+                _lp = None
+        except Exception:
+            _lp = None
+        row['LLM命中'] = (None if _lp is None else
+                          ('走平' if abs(move_bp) < DEADZONE_BP else
+                           ('✓' if (_lp >= 0.5) == (move_bp < 0) else '✗')))
         recs.append(row)
 
     det = pd.DataFrame(recs).sort_values(["到期日", "周期"])

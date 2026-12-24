@@ -339,6 +339,20 @@ def main() -> None:
         m40.make_html(pd.Timestamp(asof), ymode, sig_aug, y, hist,
                       llm={"model": MODEL, **op, "新闻样本": news},
                       meta=m40.load_meta_switch(pd.Timestamp(asof)))
+        # LLM修正列写回台账（供44/52对账LLM腿，长期积累样本）
+        llm_cols = {"LLM修正量": "LLM修正量", "修正概率": "LLM修正概率",
+                    "修正分级": "修正分级", "修正信号": "修正信号"}
+        led_p = DATA / "预测记录.csv"
+        if led_p.exists():
+            ld = pd.read_csv(led_p, dtype={"发出日": str, "到期日": str})
+            mask = ld["发出日"] == str(asof)
+            for src_c, dst_c in llm_cols.items():
+                if src_c not in res.columns:
+                    continue
+                upd = dict(zip(res["周期"], res[src_c]))
+                ld.loc[mask, dst_c] = ld.loc[mask, "周期"].map(upd)
+            ld.to_csv(led_p, index=False, encoding="utf-8-sig")
+            print("台账已写入LLM修正列")
         print(f"HTML已更新: {html_path}")
     print("注: LLM修正为有界小幅倾斜(±0.08)，未经历史回测验证，仅供参考。")
 
