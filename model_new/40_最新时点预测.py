@@ -325,6 +325,72 @@ XGB21协议训练窗756条、隐含点位=当前值±(1-2p)×近730日|变动|�
 完整报告见 data_new/out/近两年回测对比.html。</p></div>"""
 
 
+def load_meta_switch(asof: pd.Timestamp) -> dict | None:
+    """读取51震荡市自适应开关状态（asof匹配才使用）"""
+    f = OUT / "meta_flag_status.json"
+    if not f.exists():
+        return None
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if d.get("asof") == asof.date().isoformat():
+            return d
+    except Exception:
+        pass
+    return None
+
+
+def apply_meta_switch(sig: pd.DataFrame, meta: dict | None,
+                      y: pd.Series | None = None,
+                      asof: pd.Timestamp | None = None) -> pd.DataFrame:
+    """信号策略两层：
+    1) 震荡市自适应开关（触发时）：h10/h15/h20 下行→上行；h5 判下行需融合概率≥0.9；
+    2) 顺势闸门（仅开关未触发时）：模型方向与20日动量相反 → 改判"观望(逆势回避)"。
+    概率数值保持透明不变；台账记录最终信号供44对账（44按概率列打分，不受展示影响）。"""
+    def mom20_dn():
+        if y is None or asof is None:
+            return None
+        try:
+            pos = y.index.get_loc(asof)
+            if pos < 20:
+                return None
+            return (float(y.iloc[pos]) - float(y.iloc[pos - 20])) < 0
+        except Exception:
+            return None
+
+    if meta and meta.get("triggered"):
+        h5_thr = float(meta.get("h5_action_thr", 0.9))
+        for i, r in sig.iterrows():
+            h = r["周期"]
+            was = str(r.get("融合信号", ""))
+            if h == "h5":
+                flip = was.startswith("下行") and (pd.isna(r.get("融合概率"))
+                                                    or r["融合概率"] < h5_thr)
+            else:
+                flip = was.startswith("下行")
+            if flip:
+                sig.at[i, "信号"] = "上行(债跌)"
+                sig.at[i, "融合信号"] = "上行(债跌)"
+                sig.at[i, "震荡市开关"] = (f"已触发·下行→上行(近{meta.get('K')}已兑现"
+                                           f"命中{meta.get('acc_recent'):.2f}<阈值)")
+            else:
+                sig.at[i, "震荡市开关"] = "已触发·本信号未变"
+        return sig
+    mdn = mom20_dn()
+    if mdn is None:
+        sig["震荡市开关"] = "-"
+        return sig
+    for i, r in sig.iterrows():
+        was = str(r.get("融合信号", ""))
+        pred_dn = was.startswith("下行")
+        if pred_dn != mdn:
+            sig.at[i, "信号"] = "观望(逆势回避)"
+            sig.at[i, "融合信号"] = "观望(逆势回避)"
+            sig.at[i, "震荡市开关"] = "顺势闸门·逆势观望"
+        else:
+            sig.at[i, "震荡市开关"] = "顺势·信号保留"
+    return sig
+
+
 def _meta_line(meta: dict | None) -> str:
     if not meta:
         return ""
