@@ -173,8 +173,24 @@ def main() -> None:
     plain = drop_exact_dups(load_sheet(xl, SHEET_DAILY))
     shared = [c for c in behavior.columns if c in plain.columns]
     daily_raw = behavior.combine_first(plain[shared])
+    raw0_last = daily_raw.reindex(grid).iloc[-1]   # 掩码前尾部原始值(0=未发布占位)
     daily_raw = daily_raw.mask(daily_raw == 0)
     C = daily_raw.reindex(grid).ffill(limit=20)
+
+    # ---- 尾部0占位兜底（与30口径一致，规则详见 注意.md）----
+    # asof(网格末日)原始为0且 ffill(limit=20) 后仍缺的列，用上一非零值充当；
+    # 仅 asof 行；净买入流量列除外（当日未披露≠昨日值）
+    _ev = "中国:人民币存款准备金率:大型存款类金融机构:变动日期"
+    excl = set(NETBUY) | {_ev} | {YIELD_COL}
+    last_row = C.iloc[-1]
+    ph_note = {}
+    for c in C.columns:
+        if c in excl or pd.notna(last_row[c]) or raw0_last.get(c) != 0:
+            continue
+        lv = C[c].last_valid_index()
+        if lv is not None:
+            C.at[grid[-1], c] = C.at[lv, c]
+            ph_note[c] = f"{C.at[lv, c]:.6g}(自{lv.date()})"
 
     y = C[YIELD_COL]
     feat = pd.DataFrame(index=grid)
@@ -375,6 +391,9 @@ def main() -> None:
              f"{out.index.max().date()} {len(out)}行",
              f"新族NaN率: min={nan_rate.min():.3f} 中位={nan_rate.median():.3f} "
              f"max={nan_rate.max():.3f}",
+             "尾部0占位兜底(asof行0→上一非零值充当): "
+             + ("; ".join(f"{k}={v}" for k, v in ph_note.items())
+                if ph_note else "asof行无待兜底的0占位指标"),
              *notes,
              "标签复用 43v3_labels_bin{,_h10}.csv",
              "=" * 60]

@@ -223,6 +223,23 @@ def build(horizon: int) -> None:
     daily_g = daily.reindex(grid).ffill(limit=20)
     y.name = "yield10y"
 
+    # ---- 尾部0占位兜底：asof(网格末日)原始为0的指标，用上一非零值先充当 ----
+    # Wind 导出对当日未发布指标填0；zero_to_nan(0->NaN) + ffill(limit=20) 已能
+    # 覆盖近20个交易日的缺口，此处对仍缺口的列以不限窗的上一非零值兜底。
+    # 仅作用于 asof 行（不整体回填，防引入僵尸值）；净买入流量列与事件列除外
+    # （当日未披露≠昨日值）；兜底明细写入构建摘要，规则详见 注意.md
+    raw0_last = combined.reindex(grid).iloc[-1]
+    ph_note = {}
+    excl = set(FLOW_COLS) | set(EVENT_COLS) | {YIELD_COL}
+    last_row = daily_g.iloc[-1]
+    for c in daily_g.columns:
+        if c in excl or pd.notna(last_row[c]) or raw0_last.get(c) != 0:
+            continue
+        lv = daily_g[c].last_valid_index()
+        if lv is not None:
+            daily_g.at[grid[-1], c] = daily_g.at[lv, c]
+            ph_note[c] = f"{daily_g.at[lv, c]:.6g}(自{lv.date()})"
+
     feat = pd.DataFrame(index=grid)
 
     # ---- F1 利差/价差（日频水平就地相减；曲线列用新版列名）----
@@ -396,6 +413,9 @@ def build(horizon: int) -> None:
         f"max={nan_row.iloc[-1]:.3f}",
         f"NaN率>0.5的特征数: {(feat.isna().mean() > 0.5).sum()}",
         "F5流量族覆盖: " + "; ".join(f"{k}: {v}" for k, v in flow_note.items()),
+        "尾部0占位兜底(asof行0→上一非零值充当): "
+        + ("; ".join(f"{k}={v}" for k, v in ph_note.items())
+           if ph_note else "asof行无待兜底的0占位指标"),
         "口径: 周频T+1、月频+15天发布滞后；z窗口252/min120；"
         "事件列用':变动日期'（旧版为'(变动公告日期)'，缺失）；"
         "事件哑变量修复43v2的ffill涂抹缺陷（仅事件日及其后5日内标记）",
